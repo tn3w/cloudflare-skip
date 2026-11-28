@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bottest</title>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 1.25rem system-ui, sans-serif; display: grid; place-items: center; height: 100vh; margin: 0; }
+  form { display: grid; gap: 1rem; justify-items: center; }
+</style>
+</head>
+<body>
+<form method="post" action="/turnstile/verify">
+  <div class="cf-turnstile" data-sitekey="0x4AAAAAAGXZsO5-kbdi19sE"></div>
+  <button>Submit</button>
+</form>
+</body>
+</html>

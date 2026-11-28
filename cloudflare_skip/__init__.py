@@ -22,6 +22,19 @@ POLL_SECONDS = 0.02
 KEY_SECONDS = 0.02
 RETICK_SECONDS = 2
 TURNSTILE_HOST = "challenges.cloudflare.com"
+TOKEN_SCRIPT = "document.querySelector('[name=cf-turnstile-response]')?.value"
+RENDER_SCRIPT = """(() => {
+  if (window.skipToken || window.skipRendering || !document.body) return window.skipToken;
+  window.skipRendering = true;
+  const options = {...%s, callback: token => window.skipToken = token};
+  const render = () => turnstile.render(
+    document.body.appendChild(document.createElement("div")), options);
+  if (window.turnstile) return render() && null;
+  const script = document.createElement("script");
+  script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+  script.onload = render;
+  document.head.append(script);
+})()"""
 BROWSERS = (
     "chromium",
     "chromium-browser",
@@ -36,7 +49,7 @@ PLATFORMS = {
     "darwin": "Macintosh; Intel Mac OS X 10_15_7",
 }
 
-__all__ = ["ChallengeError", "get", "solve"]
+__all__ = ["ChallengeError", "get", "solve", "solve_turnstile"]
 
 
 class ChallengeError(RuntimeError):
@@ -178,19 +191,29 @@ def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
     return True
 
 
-def read_cookies(browser: DevTools, page: str, url: str) -> dict:
+def read_cookies(browser: DevTools, page: str, url: str) -> dict | None:
     cookies = browser.send("Network.getCookies", page, urls=[url])["cookies"]
-    return {cookie["name"]: cookie["value"] for cookie in cookies}
+    cookies = {cookie["name"]: cookie["value"] for cookie in cookies}
+    return cookies if "cf_clearance" in cookies else None
 
 
-def wait_for_cookies(browser: DevTools, page: str, url: str) -> dict:
+def token_reader(options: dict):
+    script = RENDER_SCRIPT % json.dumps(options) if options else TOKEN_SCRIPT
+
+    def read_token(browser: DevTools, page: str, url: str) -> str | None:
+        reply = browser.send("Runtime.evaluate", page, expression=script)
+        return reply.get("result", {}).get("value")
+
+    return read_token
+
+
+def wait_for(browser: DevTools, page: str, url: str, read):
     turnstile = None
     ticked_at = -RETICK_SECONDS
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
-        cookies = read_cookies(browser, page, url)
-        if "cf_clearance" in cookies:
-            return cookies
+        if value := read(browser, page, url):
+            return value
         turnstile = turnstile or find_turnstile(browser)
         due = turnstile and time.monotonic() - ticked_at > RETICK_SECONDS
         if due and tick_checkbox(browser, page, turnstile):
@@ -199,15 +222,32 @@ def wait_for_cookies(browser: DevTools, page: str, url: str) -> dict:
     raise TimeoutError(f"challenge not solved in {TIMEOUT_SECONDS}s")
 
 
-def solve(url: str, headless: bool = True) -> dict:
-    """Open url in Chrome, tick Turnstile if shown, return cookies and user agent."""
+def browse(url: str, headless: bool, read) -> tuple:
     executable = find_browser()
     user_agent = headful_user_agent(executable)
     with open_browser(user_agent, executable, headless) as browser:
         page = browser.attach(browser.targets("page")[0])
         browser.send("Page.navigate", page, url=url)
-        cookies = wait_for_cookies(browser, page, url)
+        return wait_for(browser, page, url, read), user_agent
+
+
+def solve(url: str, headless: bool = True) -> dict:
+    """Open url in Chrome, tick Turnstile if shown, return cookies and user agent."""
+    cookies, user_agent = browse(url, headless, read_cookies)
     return {"cookies": cookies, "user_agent": user_agent}
+
+
+def solve_turnstile(
+    url: str, sitekey: str | None = None, headless: bool = True, **options
+) -> str:
+    """Return a Turnstile token for url, ticking the checkbox if one is shown.
+
+    Without sitekey the page's own widget is read. With sitekey (for widgets the site
+    renders from JavaScript, e.g. after a click) a widget is rendered on the page;
+    options such as action or cData go to turnstile.render.
+    """
+    render_options = {"sitekey": sitekey, **options} if sitekey else {}
+    return browse(url, headless, token_reader(render_options))[0]
 
 
 def is_challenge(response) -> bool:

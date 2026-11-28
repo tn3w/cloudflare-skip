@@ -100,7 +100,7 @@ def record(url: str, scheme: str, output: Path) -> None:
         capturer.start()
 
         try:
-            skip.wait_for_cookies(browser, page, url)
+            skip.wait_for(browser, page, url, skip.read_cookies)
             wait_until_passed(browser)
             time.sleep(END_HOLD_SECONDS)
         finally:

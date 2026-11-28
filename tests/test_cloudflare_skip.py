@@ -1,3 +1,4 @@
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -112,3 +113,16 @@ def test_get_solves_once_then_reuses_the_cached_clearance(monkeypatch):
     assert cloudflare_skip.get("https://a.example/").status_code == 200
     assert cloudflare_skip.get("https://a.example/").status_code == 200
     assert solved == ["https://a.example/"]
+
+
+@pytest.mark.skipif("CI" in os.environ, reason="solves on the live site")
+@pytest.mark.parametrize("sitekey", [None, "0x4AAAAAAGXZsO5-kbdi19sE"])
+def test_turnstile_token_passes_server_side_verification(sitekey):
+    url = "https://cl-skip.tn3w.dev/turnstile"
+    token = cloudflare_skip.solve_turnstile(url, sitekey, action="test")
+    response = cloudflare_skip.session.post(
+        "https://cl-skip.tn3w.dev/turnstile/verify", data={"cf-turnstile-response": token}
+    )
+
+    assert response.status_code == 200
+    assert "✅ You passed the challenge." in response.text
