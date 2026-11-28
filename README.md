@@ -120,6 +120,15 @@ Things Cloudflare detects, found the hard way:
 - CDP mouse clicks on Turnstile are always rejected; keyboard input passes.
 - Attaching to the Turnstile frame on every poll; it is attached once and reused.
 
+Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.04 and
+24.04, headless and Xvfb, Docker as root). What broke there was the environment:
+
+- Ubuntu 23.10+ and many containers block the user namespaces Chrome's sandbox needs,
+  so Chrome aborts with "No usable sandbox!". It is then restarted with `--no-sandbox`.
+- Reading the Turnstile frame's DOM on every 20ms poll starves small VMs; the checkbox
+  is looked up every 250ms instead, the token and cookies are still polled every 20ms.
+- The first Chrome start on a fresh machine can take 20s; later ones take about 1s.
+
 ## Development
 
 ```bash

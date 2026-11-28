@@ -126,3 +126,21 @@ def test_turnstile_token_passes_server_side_verification(sitekey):
 
     assert response.status_code == 200
     assert "✅ You passed the challenge." in response.text
+
+
+def test_start_browser_retries_without_sandbox_when_it_is_blocked(tmp_path, monkeypatch):
+    browser = tmp_path / "chrome"
+    browser.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in *--no-sandbox*) echo ws://127.0.0.1:1/devtools; sleep 9 ;; esac\n'
+        "echo 'FATAL:zygote_host_impl_linux.cc No usable sandbox!'\n"
+        "exit 1\n"
+    )
+    browser.chmod(0o755)
+    monkeypatch.setattr(cloudflare_skip, "sandbox_blocked", False)
+
+    process, endpoint = cloudflare_skip.start_browser([str(browser)], tmp_path / "log")
+    process.kill()
+
+    assert endpoint == "ws://127.0.0.1:1/devtools"
+    assert cloudflare_skip.sandbox_blocked

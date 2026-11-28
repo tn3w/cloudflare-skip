@@ -21,6 +21,7 @@ TIMEOUT_SECONDS = 30
 POLL_SECONDS = 0.02
 KEY_SECONDS = 0.02
 RETICK_SECONDS = 2
+CHECK_SECONDS = 0.25
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TOKEN_SCRIPT = "document.querySelector('[name=cf-turnstile-response]')?.value"
 RENDER_SCRIPT = """(() => {
@@ -49,6 +50,8 @@ PLATFORMS = {
     "darwin": "Macintosh; Intel Mac OS X 10_15_7",
 }
 
+sandbox_blocked = False
+
 __all__ = ["ChallengeError", "get", "solve", "solve_turnstile"]
 
 
@@ -68,7 +71,7 @@ class DevTools:
             message["sessionId"] = session
         self.connection.send(json.dumps(message))
         while True:
-            reply = json.loads(self.connection.recv())
+            reply = json.loads(self.connection.recv(timeout=TIMEOUT_SECONDS))
             if reply.get("id") == self.counter:
                 return reply.get("result", {})
 
@@ -130,7 +133,7 @@ def browser_arguments(
         "--no-first-run",
         "--disable-dev-shm-usage",
     ]
-    if os.name == "posix" and os.geteuid() == 0:
+    if sandbox_blocked or (os.name == "posix" and os.geteuid() == 0):
         arguments.append("--no-sandbox")
     if headless:
         arguments.append("--headless=new")
@@ -138,11 +141,33 @@ def browser_arguments(
 
 
 def wait_for_endpoint(process: subprocess.Popen, log: Path) -> str:
-    while process.poll() is None:
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while process.poll() is None and time.monotonic() < deadline:
         if endpoint := re.search(r"ws://\S+", log.read_text()):
             return endpoint[0]
         time.sleep(0.01)
-    raise RuntimeError(f"browser exited with code {process.returncode}")
+    fatal = [line for line in log.read_text().splitlines() if "FATAL" in line]
+    reason = fatal[0] if fatal else f"exit code {process.returncode}"
+    raise RuntimeError(f"browser did not start: {reason}")
+
+
+def start_browser(arguments: list[str], log: Path) -> tuple[subprocess.Popen, str]:
+    """Start Chrome; without the unprivileged user namespaces its sandbox needs
+    (AppArmor on Ubuntu 23.10+, many containers), retry once with --no-sandbox."""
+    with log.open("w") as output:
+        process = subprocess.Popen(
+            [*arguments, "about:blank"], stdout=output, stderr=output
+        )
+    try:
+        return process, wait_for_endpoint(process, log)
+    except RuntimeError as error:
+        process.kill()
+        process.wait()
+        if "No usable sandbox" not in str(error) or "--no-sandbox" in arguments:
+            raise
+        global sandbox_blocked
+        sandbox_blocked = True
+        return start_browser([*arguments, "--no-sandbox"], log)
 
 
 @contextmanager
@@ -150,14 +175,11 @@ def open_browser(
     user_agent: str, executable: str, headless: bool = True, flags: tuple[str, ...] = ()
 ):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
-        log = Path(profile, "chrome.log")
         arguments = browser_arguments(executable, profile, user_agent, headless)
-        with log.open("w") as output:
-            process = subprocess.Popen(
-                [*arguments, *flags, "about:blank"], stdout=output, stderr=output
-            )
+        log = Path(profile, "chrome.log")
+        process, endpoint = start_browser([*arguments, *flags], log)
         try:
-            with connect(wait_for_endpoint(process, log), max_size=None) as connection:
+            with connect(endpoint, max_size=None) as connection:
                 yield DevTools(connection)
         finally:
             process.kill()
@@ -173,11 +195,11 @@ def find_checkbox(node: dict) -> int | None:
     return None
 
 
-def find_turnstile(browser: DevTools) -> str | None:
+def attach_turnstiles(browser: DevTools, turnstiles: dict) -> None:
     for frame in browser.targets("iframe"):
-        if TURNSTILE_HOST in frame["url"]:
-            return browser.attach(frame)
-    return None
+        new = frame["targetId"] not in turnstiles
+        if new and TURNSTILE_HOST in frame["url"]:
+            turnstiles[frame["targetId"]] = browser.attach(frame)
 
 
 def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
@@ -208,16 +230,17 @@ def token_reader(options: dict):
 
 
 def wait_for(browser: DevTools, page: str, url: str, read):
-    turnstile = None
-    ticked_at = -RETICK_SECONDS
+    turnstiles = {}
+    next_check = 0
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if value := read(browser, page, url):
             return value
-        turnstile = turnstile or find_turnstile(browser)
-        due = turnstile and time.monotonic() - ticked_at > RETICK_SECONDS
-        if due and tick_checkbox(browser, page, turnstile):
-            ticked_at = time.monotonic()
+        if time.monotonic() > next_check:
+            attach_turnstiles(browser, turnstiles)
+            frames = turnstiles.values()
+            ticked = any([tick_checkbox(browser, page, frame) for frame in frames])
+            next_check = time.monotonic() + (RETICK_SECONDS if ticked else CHECK_SECONDS)
         time.sleep(POLL_SECONDS)
     raise TimeoutError(f"challenge not solved in {TIMEOUT_SECONDS}s")
 
