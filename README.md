@@ -130,8 +130,8 @@ uv run scripts/record.py <non-interactive|interactive> [light|dark]   # header G
 `site/` is the test page behind https://cl-skip.tn3w.dev, put behind Cloudflare
 challenge rules: `/` gets a non-interactive challenge, `/interactive` an interactive
 one. `/turnstile` is a standalone managed Turnstile widget (no challenge rule), its
-token verified server side at `/turnstile/verify`. `pages.yml` builds it on every
-push to `site/`.
+token verified server side at `/turnstile/verify`. `pages.yml` packs `site/` as the
+`github-pages` artifact on every push to it; the site's own server deploys that.
 
 `scripts/record.py` screencasts headless Chrome solving the challenge and encodes the
 frames with `gifski` (needs `gifski`, no display).
