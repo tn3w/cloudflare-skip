@@ -20,7 +20,12 @@ CACHE_FILE = Path.home() / ".cache" / "cloudflare_skip.json"
 TIMEOUT_SECONDS = 30
 POLL_SECONDS = 0.02
 RETICK_SECONDS = 2
-DOM_INSERTS = {"DOM.childNodeInserted", "DOM.shadowRootPushed", "DOM.setChildNodes"}
+DOM_CHANGES = {
+    "DOM.documentUpdated",
+    "DOM.childNodeInserted",
+    "DOM.shadowRootPushed",
+    "DOM.setChildNodes",
+}
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TOKEN_SCRIPT = "document.querySelector('[name=cf-turnstile-response]')?.value"
 RENDER_SCRIPT = """(() => {
@@ -207,7 +212,7 @@ def turnstile_changed(event: dict, sessions: dict, turnstiles: set) -> str | Non
     if TURNSTILE_HOST in target.get("url", "") and target["targetId"] in sessions:
         turnstiles.add(sessions[target["targetId"]])
         return sessions[target["targetId"]]
-    if method in DOM_INSERTS and event.get("sessionId") in turnstiles:
+    if method in DOM_CHANGES and event.get("sessionId") in turnstiles:
         return event["sessionId"]
     return None
 
