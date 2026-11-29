@@ -21,6 +21,7 @@ TIMEOUT_SECONDS = 30
 POLL_SECONDS = 0.02
 RETICK_SECONDS = 2
 CHECK_SECONDS = 0.25
+DOM_INSERTS = {"DOM.childNodeInserted", "DOM.shadowRootPushed", "DOM.setChildNodes"}
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TOKEN_SCRIPT = "document.querySelector('[name=cf-turnstile-response]')?.value"
 RENDER_SCRIPT = """(() => {
@@ -64,6 +65,7 @@ class DevTools:
     def __init__(self, connection):
         self.connection = connection
         self.counter = 0
+        self.events = []
 
     def send(self, method: str, session: str | None = None, **params) -> dict:
         """Call a CDP method, optionally in a session, and return its result."""
@@ -76,6 +78,15 @@ class DevTools:
             reply = json.loads(self.connection.recv(timeout=TIMEOUT_SECONDS))
             if reply.get("id") == self.counter:
                 return reply.get("result", {})
+            self.events.append(reply)
+
+    def dom_changed(self, sessions) -> bool:
+        """Tell whether nodes were inserted in the sessions since the last call."""
+        events, self.events = self.events, []
+        return any(
+            event.get("method") in DOM_INSERTS and event.get("sessionId") in sessions
+            for event in events
+        )
 
     def attach(self, target: dict) -> str:
         """Attach to a target in flat mode and return its session id."""
@@ -231,18 +242,21 @@ def token_reader(options: dict):
 
 
 def wait_for(browser: DevTools, page: str, url: str, read):
-    """Poll read until it returns a value, ticking Turnstile meanwhile."""
+    """Poll read until it returns a value, ticking Turnstile when it shows up."""
     turnstiles = {}
-    next_check = 0
+    next_check = next_tick = 0
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if value := read(browser, page, url):
             return value
-        if time.monotonic() > next_check:
+        now = time.monotonic()
+        changed = browser.dom_changed(turnstiles.values())
+        if now > next_check or (changed and now > next_tick):
             attach_turnstiles(browser, turnstiles)
             frames = turnstiles.values()
-            ticked = any([tick_checkbox(browser, page, frame) for frame in frames])
-            next_check = time.monotonic() + (RETICK_SECONDS if ticked else CHECK_SECONDS)
+            if any([tick_checkbox(browser, page, frame) for frame in frames]):
+                next_tick = now + RETICK_SECONDS
+            next_check = max(now + CHECK_SECONDS, next_tick)
         time.sleep(POLL_SECONDS)
     raise TimeoutError(f"challenge not solved in {TIMEOUT_SECONDS}s")
 
