@@ -64,15 +64,12 @@ class ChallengeError(RuntimeError):
 
 
 class DevTools:
-    """Minimal Chrome DevTools Protocol client over one websocket."""
-
     def __init__(self, connection):
         self.connection = connection
         self.counter = 0
         self.events = []
 
     def send(self, method: str, session: str | None = None, **params) -> dict:
-        """Call a CDP method, optionally in a session, and return its result."""
         self.counter += 1
         message = {"id": self.counter, "method": method, "params": params}
         if session:
@@ -85,17 +82,14 @@ class DevTools:
             self.events.append(reply)
 
     def attach(self, target: dict) -> str:
-        """Attach to a target in flat mode and return its session id."""
         options = {"targetId": target["targetId"], "flatten": True}
         return self.send("Target.attachToTarget", **options)["sessionId"]
 
     def targets(self, kind: str) -> list[dict]:
-        """List the browser's targets of one type, such as page or iframe."""
         targets = self.send("Target.getTargets")["targetInfos"]
         return [target for target in targets if target["type"] == kind]
 
     def press_space(self, session: str):
-        """Press and release Space in the session's focused element."""
         key = {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32}
         self.send("Input.dispatchKeyEvent", session, type="keyDown", text=" ", **key)
         time.sleep(POLL_SECONDS)
@@ -104,7 +98,6 @@ class DevTools:
 
 
 def find_browser() -> str:
-    """Return the path of the first Chrome or Chromium found."""
     for name in (os.environ.get("CHROME_PATH"), *BROWSERS):
         if name and (path := shutil.which(name)):
             return path
@@ -112,7 +105,6 @@ def find_browser() -> str:
 
 
 def headful_user_agent(executable: str) -> str:
-    """Build the user agent a windowed Chrome of this version sends."""
     output = subprocess.run([executable, "--version"], capture_output=True, text=True)
     major = re.search(r"(\d+)\.\d+\.\d+", output.stdout)[1]
     platform = PLATFORMS.get(sys.platform, "X11; Linux x86_64")
@@ -123,14 +115,12 @@ def headful_user_agent(executable: str) -> str:
 
 
 def free_port() -> int:
-    """Pick an unused local TCP port for remote debugging."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
 
 
 def browser_arguments(executable: str, profile: str, user_agent: str, headless: bool):
-    """Build the Chrome command line for a fresh, isolated profile."""
     arguments = [
         executable,
         f"--remote-debugging-port={free_port()}",
@@ -147,7 +137,6 @@ def browser_arguments(executable: str, profile: str, user_agent: str, headless: 
 
 
 def wait_for_endpoint(process: subprocess.Popen, log: Path) -> str:
-    """Wait for Chrome to log its DevTools websocket URL."""
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while process.poll() is None and time.monotonic() < deadline:
         if endpoint := re.search(r"ws://\S+", log.read_text()):
@@ -159,7 +148,6 @@ def wait_for_endpoint(process: subprocess.Popen, log: Path) -> str:
 
 
 def start_browser(arguments: list[str], log: Path) -> tuple[subprocess.Popen, str]:
-    """Launch Chrome, falling back to --no-sandbox if the sandbox is blocked."""
     with log.open("w") as output:
         process = subprocess.Popen(
             [*arguments, "about:blank"], stdout=output, stderr=output
@@ -180,7 +168,6 @@ def start_browser(arguments: list[str], log: Path) -> tuple[subprocess.Popen, st
 def open_browser(
     user_agent: str, executable: str, headless: bool = True, flags: tuple[str, ...] = ()
 ):
-    """Run Chrome in a temporary profile and yield a DevTools client."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         arguments = browser_arguments(executable, profile, user_agent, headless)
         log = Path(profile, "chrome.log")
@@ -194,7 +181,6 @@ def open_browser(
 
 
 def find_checkbox(node: dict) -> int | None:
-    """Find the checkbox node id in a DOM tree, shadow roots included."""
     if node.get("nodeName") == "INPUT" and "checkbox" in node.get("attributes", []):
         return node["nodeId"]
     children = [*node.get("children", []), *node.get("shadowRoots", [])]
@@ -202,7 +188,6 @@ def find_checkbox(node: dict) -> int | None:
 
 
 def turnstile_changed(event: dict, sessions: dict, turnstiles: set) -> str | None:
-    """Track Turnstile frame sessions, return one whose DOM just changed."""
     method, params = event.get("method"), event.get("params", {})
     target = params.get("targetInfo", {})
     if method == "Target.attachedToTarget":
@@ -218,7 +203,6 @@ def turnstile_changed(event: dict, sessions: dict, turnstiles: set) -> str | Non
 
 
 def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
-    """Focus the Turnstile checkbox and press Space; True if it was there."""
     document = browser.send("DOM.getDocument", turnstile, depth=-1, pierce=True)
     checkbox = find_checkbox(document.get("root", {}))
     if not checkbox:
@@ -229,14 +213,12 @@ def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
 
 
 def read_cookies(browser: DevTools, page: str, url: str) -> dict | None:
-    """Return the page's cookies once cf_clearance is among them."""
     cookies = browser.send("Network.getCookies", page, urls=[url])["cookies"]
     cookies = {cookie["name"]: cookie["value"] for cookie in cookies}
     return cookies if "cf_clearance" in cookies else None
 
 
 def token_reader(options: dict):
-    """Make a reader returning the widget token, rendering one if needed."""
     script = RENDER_SCRIPT % json.dumps(options) if options else TOKEN_SCRIPT
 
     def read_token(browser: DevTools, page: str, url: str) -> str | None:
@@ -247,7 +229,6 @@ def token_reader(options: dict):
 
 
 def wait_for(browser: DevTools, page: str, url: str, read):
-    """Poll read until it returns a value, ticking Turnstile when Chrome reports it."""
     options = {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}
     browser.send("Target.setAutoAttach", page, **options)
     sessions, turnstiles = {}, set()
@@ -266,7 +247,6 @@ def wait_for(browser: DevTools, page: str, url: str, read):
 
 
 def browse(url: str, headless: bool, read) -> tuple:
-    """Open url in Chrome and return what read yields plus the user agent."""
     executable = find_browser()
     user_agent = headful_user_agent(executable)
     with open_browser(user_agent, executable, headless) as browser:
@@ -276,7 +256,19 @@ def browse(url: str, headless: bool, read) -> tuple:
 
 
 def solve(url: str, headless: bool = True) -> dict:
-    """Open url in Chrome, tick Turnstile if shown, return cookies and user agent."""
+    """Solve the Cloudflare challenge on url in Chrome.
+
+    Args:
+        url: Page behind the challenge.
+        headless: False shows the browser window (needs a display).
+
+    Returns:
+        {"cookies": {...}, "user_agent": "..."}, the cookies including cf_clearance.
+        Replay both together, the clearance is bound to that user agent.
+
+    Raises:
+        TimeoutError: The challenge was not solved within 30s.
+    """
     cookies, user_agent = browse(url, headless, read_cookies)
     return {"cookies": cookies, "user_agent": user_agent}
 
@@ -284,23 +276,30 @@ def solve(url: str, headless: bool = True) -> dict:
 def solve_turnstile(
     url: str, sitekey: str | None = None, headless: bool = True, **options
 ) -> str:
-    """Return a Turnstile token for url, ticking the checkbox if one is shown.
+    """Get a Turnstile token from a page, ticking the checkbox if one is shown.
 
-    Without sitekey the page's own widget is read. With sitekey (for widgets the site
-    renders from JavaScript, e.g. after a click) a widget is rendered on the page;
-    options such as action or cData go to turnstile.render.
+    Args:
+        url: Page that embeds the widget, or where it may be rendered.
+        sitekey: Render a widget with this sitekey instead of reading the page's own,
+            for widgets the site only renders from JavaScript (e.g. after a click).
+        headless: False shows the browser window (needs a display).
+        **options: Passed to turnstile.render with sitekey, such as action or cData.
+
+    Returns:
+        The cf-turnstile-response token: single-use and valid for 300s.
+
+    Raises:
+        TimeoutError: No token within 30s.
     """
     render_options = {"sitekey": sitekey, **options} if sitekey else {}
     return browse(url, headless, token_reader(render_options))[0]
 
 
 def is_challenge(response) -> bool:
-    """Tell whether Cloudflare answered with a challenge page."""
     return response.headers.get("cf-mitigated") == "challenge"
 
 
 def load_cache() -> dict:
-    """Load cached clearances by host, empty if missing or corrupt."""
     try:
         return json.loads(CACHE_FILE.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
@@ -308,7 +307,6 @@ def load_cache() -> dict:
 
 
 def save_clearance(host: str, clearance: dict) -> None:
-    """Store a host's clearance atomically, readable by the owner only."""
     CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
     temporary = CACHE_FILE.with_suffix(".tmp")
     temporary.write_text(json.dumps({**load_cache(), host: clearance}))
@@ -320,7 +318,6 @@ session = requests.Session(impersonate="chrome")
 
 
 def fetch(url: str, clearance: dict | None = None, **kwargs) -> requests.Response:
-    """GET url with curl_cffi, sending the clearance's cookies and user agent."""
     if clearance:
         headers = {**kwargs.get("headers", {}), "User-Agent": clearance["user_agent"]}
         cookies = {**kwargs.get("cookies", {}), **clearance["cookies"]}
@@ -331,8 +328,19 @@ def fetch(url: str, clearance: dict | None = None, **kwargs) -> requests.Respons
 def get(url: str, **kwargs) -> requests.Response:
     """GET url, solving the Cloudflare challenge in a browser only when needed.
 
-    Keyword arguments (params, headers, cookies, timeout, ...) go to curl_cffi. The
-    user agent is always the solving browser's, since the clearance is bound to it.
+    Clearances are cached per host in ~/.cache/cloudflare_skip.json and reused.
+
+    Args:
+        url: URL to fetch.
+        **kwargs: Passed to curl_cffi, such as params, headers, cookies or timeout.
+            The User-Agent header is always the solving browser's.
+
+    Returns:
+        The curl_cffi response.
+
+    Raises:
+        ChallengeError: Cloudflare still challenges after a solved clearance.
+        TimeoutError: The browser did not solve the challenge within 30s.
     """
     host = urlparse(url).netloc
     response = fetch(url, load_cache().get(host), **kwargs)

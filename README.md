@@ -85,8 +85,9 @@ As root (e.g. in Docker) the sandbox is disabled automatically.
 1. Request with `curl_cffi` (Chrome TLS fingerprint) and the cached clearance.
 2. `cf-mitigated: challenge` → headless Chrome opens the page, driven over the DevTools
    protocol directly (no automation framework).
-3. Interactive Turnstile: once its checkbox renders (found through the frame's DOM,
-   closed shadow roots included), it is focused and ticked with `Space`.
+3. Interactive Turnstile: Chrome reports the Turnstile frame and its DOM changes as
+   events; once the checkbox is inserted (closed shadow roots included), it is focused
+   and ticked with `Space`. No DOM polling.
 4. As soon as `cf_clearance` is set, cookies + user agent are cached per host in
    `~/.cache/cloudflare_skip.json` and replayed over HTTP.
 5. Turnstile widgets on normal pages: `solve_turnstile` ticks the same way and returns
@@ -118,21 +119,21 @@ Things Cloudflare detects, found the hard way:
   of headful Chrome, major version from `chrome --version`); a CDP user agent override
   breaks client hints and gets flagged too.
 - CDP mouse clicks on Turnstile are always rejected; keyboard input passes.
-- Attaching to the Turnstile frame on every poll; it is attached once and reused.
 
 Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.04 and
 24.04, headless and Xvfb, Docker as root). What broke there was the environment:
 
 - Ubuntu 23.10+ and many containers block the user namespaces Chrome's sandbox needs,
   so Chrome aborts with "No usable sandbox!". It is then restarted with `--no-sandbox`.
-- Reading the Turnstile frame's DOM on every 20ms poll starves small VMs; the checkbox
-  is looked up every 250ms instead, the token and cookies are still polled every 20ms.
+- Reading the Turnstile frame's DOM on every 20ms poll starves small VMs; it is only
+  read when Chrome reports a DOM change, the token and cookies are polled every 20ms.
 - The first Chrome start on a fresh machine can take 20s; later ones take about 1s.
 
 ## Development
 
 ```bash
 uv run pytest
+uv run scripts/e2e.py [headful]   # solve all three test pages on the live site
 uv run scripts/record.py <non-interactive|interactive> [light|dark]   # header GIFs
 ```
 
@@ -141,6 +142,9 @@ challenge rules: `/` gets a non-interactive challenge, `/interactive` an interac
 one. `/turnstile` is a standalone managed Turnstile widget (no challenge rule), its
 token verified server side at `/turnstile/verify`. `pages.yml` packs `site/` as the
 `github-pages` artifact on every push to it; the site's own server deploys that.
+
+`e2e.yml` runs `scripts/e2e.py` on Ubuntu 22.04 and 24.04, headless and under Xvfb,
+on the runner and in Docker as root.
 
 `scripts/record.py` screencasts headless Chrome solving the challenge and encodes the
 frames with `gifski` (needs `gifski`, no display).
