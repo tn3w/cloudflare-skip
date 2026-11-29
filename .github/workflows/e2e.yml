@@ -1,0 +1,42 @@
+name: E2E
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        mode: [headless, headful]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: >
+          ${{ matrix.mode == 'headful' && 'xvfb-run -a' || '' }}
+          uv run --frozen scripts/e2e.py ${{ matrix.mode }}
+        timeout-minutes: 5
+
+  docker:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        mode: [headless, headful]
+    steps:
+      - uses: actions/checkout@v5
+      - run: >
+          docker run --rm -v "$PWD:/app" -w /app ghcr.io/astral-sh/uv:python3.13-bookworm
+          sh -c "apt-get update && apt-get install -y chromium xvfb xauth &&
+          ${{ matrix.mode == 'headful' && 'xvfb-run -a' || '' }}
+          uv run --frozen scripts/e2e.py ${{ matrix.mode }}"
+        timeout-minutes: 10
