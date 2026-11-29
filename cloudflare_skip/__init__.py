@@ -20,7 +20,6 @@ CACHE_FILE = Path.home() / ".cache" / "cloudflare_skip.json"
 TIMEOUT_SECONDS = 30
 POLL_SECONDS = 0.02
 RETICK_SECONDS = 2
-CHECK_SECONDS = 0.25
 DOM_INSERTS = {"DOM.childNodeInserted", "DOM.shadowRootPushed", "DOM.setChildNodes"}
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TOKEN_SCRIPT = "document.querySelector('[name=cf-turnstile-response]')?.value"
@@ -79,14 +78,6 @@ class DevTools:
             if reply.get("id") == self.counter:
                 return reply.get("result", {})
             self.events.append(reply)
-
-    def dom_changed(self, sessions) -> bool:
-        """Tell whether nodes were inserted in the sessions since the last call."""
-        events, self.events = self.events, []
-        return any(
-            event.get("method") in DOM_INSERTS and event.get("sessionId") in sessions
-            for event in events
-        )
 
     def attach(self, target: dict) -> str:
         """Attach to a target in flat mode and return its session id."""
@@ -205,11 +196,20 @@ def find_checkbox(node: dict) -> int | None:
     return next(filter(None, map(find_checkbox, children)), None)
 
 
-def attach_turnstiles(browser: DevTools, turnstiles: dict) -> None:
-    """Attach to Turnstile iframes not attached yet."""
-    for frame in browser.targets("iframe"):
-        if TURNSTILE_HOST in frame["url"] and frame["targetId"] not in turnstiles:
-            turnstiles[frame["targetId"]] = browser.attach(frame)
+def turnstile_changed(event: dict, sessions: dict, turnstiles: set) -> str | None:
+    """Track Turnstile frame sessions, return one whose DOM just changed."""
+    method, params = event.get("method"), event.get("params", {})
+    target = params.get("targetInfo", {})
+    if method == "Target.attachedToTarget":
+        sessions[target["targetId"]] = params["sessionId"]
+    if method == "Target.detachedFromTarget":
+        turnstiles.discard(params["sessionId"])
+    if TURNSTILE_HOST in target.get("url", "") and target["targetId"] in sessions:
+        turnstiles.add(sessions[target["targetId"]])
+        return sessions[target["targetId"]]
+    if method in DOM_INSERTS and event.get("sessionId") in turnstiles:
+        return event["sessionId"]
+    return None
 
 
 def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
@@ -242,21 +242,20 @@ def token_reader(options: dict):
 
 
 def wait_for(browser: DevTools, page: str, url: str, read):
-    """Poll read until it returns a value, ticking Turnstile when it shows up."""
-    turnstiles = {}
-    next_check = next_tick = 0
+    """Poll read until it returns a value, ticking Turnstile when Chrome reports it."""
+    options = {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}
+    browser.send("Target.setAutoAttach", page, **options)
+    sessions, turnstiles = {}, set()
+    next_tick = 0
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if value := read(browser, page, url):
             return value
-        now = time.monotonic()
-        changed = browser.dom_changed(turnstiles.values())
-        if now > next_check or (changed and now > next_tick):
-            attach_turnstiles(browser, turnstiles)
-            frames = turnstiles.values()
-            if any([tick_checkbox(browser, page, frame) for frame in frames]):
-                next_tick = now + RETICK_SECONDS
-            next_check = max(now + CHECK_SECONDS, next_tick)
+        events, browser.events = browser.events, []
+        changed = {turnstile_changed(event, sessions, turnstiles) for event in events}
+        for turnstile in changed & turnstiles:
+            if time.monotonic() > next_tick and tick_checkbox(browser, page, turnstile):
+                next_tick = time.monotonic() + RETICK_SECONDS
         time.sleep(POLL_SECONDS)
     raise TimeoutError(f"challenge not solved in {TIMEOUT_SECONDS}s")
 
