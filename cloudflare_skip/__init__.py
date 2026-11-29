@@ -19,7 +19,6 @@ from websockets.sync.client import connect
 CACHE_FILE = Path.home() / ".cache" / "cloudflare_skip.json"
 TIMEOUT_SECONDS = 30
 POLL_SECONDS = 0.02
-KEY_SECONDS = 0.02
 RETICK_SECONDS = 2
 CHECK_SECONDS = 0.25
 TURNSTILE_HOST = "challenges.cloudflare.com"
@@ -84,17 +83,11 @@ class DevTools:
         return [target for target in targets if target["type"] == kind]
 
     def press_space(self, session: str):
-        for kind in ("keyDown", "keyUp"):
-            self.send(
-                "Input.dispatchKeyEvent",
-                session,
-                type=kind,
-                key=" ",
-                code="Space",
-                windowsVirtualKeyCode=32,
-                text=" " if kind == "keyDown" else "",
-            )
-            time.sleep(KEY_SECONDS)
+        key = {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32}
+        self.send("Input.dispatchKeyEvent", session, type="keyDown", text=" ", **key)
+        time.sleep(POLL_SECONDS)
+        self.send("Input.dispatchKeyEvent", session, type="keyUp", **key)
+        time.sleep(POLL_SECONDS)
 
 
 def find_browser() -> str:
@@ -105,7 +98,6 @@ def find_browser() -> str:
 
 
 def headful_user_agent(executable: str) -> str:
-    """The user agent headful Chrome would send, so headless does not say so."""
     output = subprocess.run([executable, "--version"], capture_output=True, text=True)
     major = re.search(r"(\d+)\.\d+\.\d+", output.stdout)[1]
     platform = PLATFORMS.get(sys.platform, "X11; Linux x86_64")
@@ -116,15 +108,12 @@ def headful_user_agent(executable: str) -> str:
 
 
 def free_port() -> int:
-    """A fixed port: Cloudflare rejects clearances from --remote-debugging-port=0."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
 
 
-def browser_arguments(
-    executable: str, profile: str, user_agent: str, headless: bool
-) -> list[str]:
+def browser_arguments(executable: str, profile: str, user_agent: str, headless: bool):
     arguments = [
         executable,
         f"--remote-debugging-port={free_port()}",
@@ -152,8 +141,6 @@ def wait_for_endpoint(process: subprocess.Popen, log: Path) -> str:
 
 
 def start_browser(arguments: list[str], log: Path) -> tuple[subprocess.Popen, str]:
-    """Start Chrome; without the unprivileged user namespaces its sandbox needs
-    (AppArmor on Ubuntu 23.10+, many containers), retry once with --no-sandbox."""
     with log.open("w") as output:
         process = subprocess.Popen(
             [*arguments, "about:blank"], stdout=output, stderr=output
@@ -189,21 +176,17 @@ def open_browser(
 def find_checkbox(node: dict) -> int | None:
     if node.get("nodeName") == "INPUT" and "checkbox" in node.get("attributes", []):
         return node["nodeId"]
-    for child in [*node.get("children", []), *node.get("shadowRoots", [])]:
-        if checkbox := find_checkbox(child):
-            return checkbox
-    return None
+    children = [*node.get("children", []), *node.get("shadowRoots", [])]
+    return next(filter(None, map(find_checkbox, children)), None)
 
 
 def attach_turnstiles(browser: DevTools, turnstiles: dict) -> None:
     for frame in browser.targets("iframe"):
-        new = frame["targetId"] not in turnstiles
-        if new and TURNSTILE_HOST in frame["url"]:
+        if TURNSTILE_HOST in frame["url"] and frame["targetId"] not in turnstiles:
             turnstiles[frame["targetId"]] = browser.attach(frame)
 
 
 def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
-    """Focus the checkbox, press Space: Turnstile rejects CDP mouse clicks."""
     document = browser.send("DOM.getDocument", turnstile, depth=-1, pierce=True)
     checkbox = find_checkbox(document.get("root", {}))
     if not checkbox:
