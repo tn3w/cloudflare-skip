@@ -140,8 +140,12 @@ uv run scripts/record.py <non-interactive|interactive> [light|dark]   # header G
 `site/` is the test page behind https://cl-skip.tn3w.dev, put behind Cloudflare
 challenge rules: `/` gets a non-interactive challenge, `/interactive` an interactive
 one. `/turnstile` is a standalone managed Turnstile widget (no challenge rule), its
-token verified server side at `/turnstile/verify`. `pages.yml` packs `site/` as the
-`github-pages` artifact on every push to it; the site's own server deploys that.
+token verified server side at `/turnstile/verify`. It is a Rust program: `src/lib.rs`
+exposes it as an `axum::Router`, `src/main.rs` runs it on its own:
+
+```bash
+cd site && TURNSTILE_SECRET=1x0000000000000000000000000000000AA cargo run --release
+```
 
 `e2e.yml` runs `scripts/e2e.py` on Ubuntu 22.04 and 24.04, headless and under Xvfb,
 on the runner and in Docker as root.
