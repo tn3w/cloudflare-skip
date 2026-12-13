@@ -141,7 +141,7 @@ uv run scripts/record.py <non-interactive|interactive> [light|dark]   # header G
 challenge rules: `/` gets a non-interactive challenge, `/interactive` an interactive
 one. `/turnstile` is a standalone managed Turnstile widget (no challenge rule), its
 token verified server side at `/turnstile/verify`. It is a Rust program: `src/lib.rs`
-exposes it as an `axum::Router`, `src/main.rs` runs it on its own:
+exposes its routes as an `axum::Router`, `src/main.rs` runs it on its own:
 
 ```bash
 cd site && TURNSTILE_SECRET=1x0000000000000000000000000000000AA cargo run --release
