@@ -1,6 +1,6 @@
 use axum::{
     Form, Router,
-    extract::{ConnectInfo, State},
+    extract::{ConnectInfo, Request, State},
     http::StatusCode,
     routing::post,
 };
@@ -21,6 +21,21 @@ pub fn router(secret: String) -> Router {
     Router::new()
         .route("/turnstile/verify", post(verify))
         .with_state((Client::new(), secret))
+}
+
+pub async fn trust_local_proxy(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+) -> Request {
+    let address = request.headers().get("x-real-ip");
+    let address = address.and_then(|address| address.to_str().ok()?.parse().ok());
+    if let Some(address) = address
+        && peer.ip().is_loopback()
+    {
+        let visitor = SocketAddr::new(address, 0);
+        request.extensions_mut().insert(ConnectInfo(visitor));
+    }
+    request
 }
 
 async fn verify(
@@ -48,7 +63,11 @@ async fn is_accepted(client: Client, form: Value) -> reqwest::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::Request};
+    use axum::{
+        body::{Body, to_bytes},
+        middleware::map_request,
+        routing::get,
+    };
     use tower::ServiceExt;
 
     const ALWAYS_PASSES: &str = "1x0000000000000000000000000000000AA";
@@ -68,6 +87,24 @@ mod tests {
             .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 1], 0))))
             .body("cf-turnstile-response=XXXX.DUMMY.TOKEN.XXXX".into())
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_a_local_proxy_names_the_visitor() {
+        let visitor = |ConnectInfo(visitor): ConnectInfo<SocketAddr>| async move {
+            visitor.ip().to_string()
+        };
+        for (peer, expected) in [("127.0.0.1", "192.0.2.7"), ("192.0.2.1", "192.0.2.1")] {
+            let peer = SocketAddr::new(peer.parse().unwrap(), 0);
+            let request = Request::get("/").header("x-real-ip", "192.0.2.7");
+            let request = request.extension(ConnectInfo(peer)).body(Body::empty());
+
+            let router = Router::new().route("/", get(visitor));
+            let router = router.layer(map_request(trust_local_proxy));
+            let response = router.oneshot(request.unwrap()).await.unwrap();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body, expected);
+        }
     }
 
     #[tokio::test]

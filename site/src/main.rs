@@ -1,7 +1,9 @@
+use axum::middleware::map_request;
+use cloudflare_skip_site::{router, trust_local_proxy};
 use std::{env, net::SocketAddr};
 use tokio::net::TcpListener;
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     let secret = env::var("TURNSTILE_SECRET").expect("TURNSTILE_SECRET is set");
     let address = env::args().nth(1).unwrap_or("127.0.0.1:8000".into());
@@ -12,7 +14,9 @@ async fn main() {
         .enable_clean_url(true)
         .fallback(Some("/404.html"))
         .into_router();
-    let router = cloudflare_skip_site::router(secret).merge(static_files);
+    let router = router(secret)
+        .layer(map_request(trust_local_proxy))
+        .merge(static_files);
 
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service).await.expect("server runs");
