@@ -3,10 +3,12 @@ name: Publish
 on:
   push:
     branches: [master]
+    tags: ['rust-v*']
   workflow_dispatch:
 
 jobs:
   version:
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
     outputs:
       unpublished: ${{ steps.check.outputs.unpublished }}
@@ -41,3 +43,26 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true
+
+  crate-test:
+    if: startsWith(github.ref, 'refs/tags/rust-v')
+    uses: ./.github/workflows/test.yml
+
+  crate:
+    needs: crate-test
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: test "rust-v$(cargo pkgid | cut -d@ -f2)" = "$GITHUB_REF_NAME"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+        id: auth
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
