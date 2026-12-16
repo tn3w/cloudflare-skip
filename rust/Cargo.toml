@@ -1,6 +1,6 @@
 [package]
 name = "cloudflare-skip"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Skip Cloudflare challenges: solve once in headless Chrome, reuse cf_clearance with reqwest."
 readme = "README.md"

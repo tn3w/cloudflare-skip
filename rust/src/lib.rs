@@ -74,6 +74,16 @@ pub struct Page {
     pub body: String,
 }
 
+enum Wanted<'a> {
+    Clearance,
+    Token(&'a str),
+}
+
+enum Found {
+    Clearance(Clearance, String),
+    Token(String),
+}
+
 struct Tab {
     browser: Browser,
     session: String,
@@ -172,11 +182,13 @@ impl Session {
 
     pub async fn solve_page(&self, url: &str) -> Result<(Clearance, String)> {
         let host = host(url)?;
-        let solved = self
-            .browse(url, async |tab: &Tab| tab.cleared(url).await)
-            .await?;
-        self.insert(&host, solved.0.clone());
-        Ok(solved)
+        let Found::Clearance(clearance, html) =
+            self.browse(url, Wanted::Clearance).await?
+        else {
+            return Err(Error::Timeout);
+        };
+        self.insert(&host, clearance.clone());
+        Ok((clearance, html))
     }
 
     pub async fn solve_turnstile(
@@ -185,14 +197,10 @@ impl Session {
         render: Option<&Value>,
     ) -> Result<String> {
         let script = token_script(render);
-        let read = async |tab: &Tab| {
-            let token = tab.evaluate(&script).await?;
-            token
-                .as_str()
-                .filter(|token| !token.is_empty())
-                .map(String::from)
+        let Found::Token(token) = self.browse(url, Wanted::Token(&script)).await? else {
+            return Err(Error::Timeout);
         };
-        self.browse(url, read).await
+        Ok(token)
     }
 
     async fn fetch(
@@ -211,16 +219,12 @@ impl Session {
         Ok((!is_challenge(status, &headers, &body)).then_some(Page { status, body }))
     }
 
-    async fn browse<T>(
-        &self,
-        url: &str,
-        read: impl AsyncFn(&Tab) -> Option<T>,
-    ) -> Result<T> {
+    async fn browse(&self, url: &str, wanted: Wanted<'_>) -> Result<Found> {
         let mut tab = self.tab.lock().await;
         if tab.as_ref().is_none_or(|open| !open.browser.alive()) {
             *tab = Some(Tab::open().await?);
         }
-        tab.as_ref().unwrap().wait(url, read).await
+        tab.as_ref().unwrap().wait(url, &wanted).await
     }
 }
 
@@ -260,11 +264,7 @@ impl Tab {
         Some(reply["result"]["value"].clone())
     }
 
-    async fn wait<T>(
-        &self,
-        url: &str,
-        read: impl AsyncFn(&Tab) -> Option<T>,
-    ) -> Result<T> {
+    async fn wait(&self, url: &str, wanted: &Wanted<'_>) -> Result<Found> {
         let navigated = self
             .page("Page.navigate", json!({"url": "about:blank"}))
             .await;
@@ -274,7 +274,7 @@ impl Tab {
         let mut ticked = started.checked_sub(RETICK).unwrap_or(started);
         while started.elapsed() < SOLVE_TIMEOUT {
             tokio::time::sleep(POLL).await;
-            if let Some(found) = read(self).await {
+            if let Some(found) = self.read(url, wanted).await {
                 return Ok(found);
             }
             if ticked.elapsed() >= RETICK && self.tick().await.is_some() {
@@ -282,6 +282,16 @@ impl Tab {
             }
         }
         Err(Error::Timeout)
+    }
+
+    async fn read(&self, url: &str, wanted: &Wanted<'_>) -> Option<Found> {
+        let Wanted::Token(script) = wanted else {
+            let (clearance, html) = self.cleared(url).await?;
+            return Some(Found::Clearance(clearance, html));
+        };
+        let token = self.evaluate(script).await?;
+        let token = token.as_str().filter(|token| !token.is_empty())?;
+        Some(Found::Token(token.into()))
     }
 
     async fn cleared(&self, url: &str) -> Option<(Clearance, String)> {
@@ -441,6 +451,14 @@ fn find_checkbox(node: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn session_futures_can_be_spawned() {
+        let session = std::sync::Arc::new(Session::new());
+        let url = String::from("not a url");
+        let spawned = tokio::spawn(async move { session.get(&url).await.is_err() });
+        assert!(spawned.await.unwrap());
+    }
     use reqwest::header::HeaderValue;
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
