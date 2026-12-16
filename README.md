@@ -13,16 +13,20 @@
 
 # cloudflare-skip
 
-**Skip Cloudflare challenges: solve once in headless Chrome, then reuse the clearance
-with fast HTTP requests. No display needed.**
+**Skip Cloudflare challenges from Python and Rust: solve once in headless Chrome, then
+reuse the clearance with fast HTTP requests. No display needed.**
 
 [![PyPI](https://img.shields.io/pypi/v/cloudflare-skip?color=1868f2)](https://pypi.org/project/cloudflare-skip)
 [![Python](https://img.shields.io/pypi/pyversions/cloudflare-skip?color=1868f2)](https://pypi.org/project/cloudflare-skip)
+[![crates.io](https://img.shields.io/crates/v/cloudflare-skip?color=1868f2)](https://crates.io/crates/cloudflare-skip)
+[![docs.rs](https://img.shields.io/docsrs/cloudflare-skip?color=1868f2)](https://docs.rs/cloudflare-skip)
 [![License](https://img.shields.io/badge/license-Apache--2.0-1868f2)](https://github.com/tn3w/cloudflare-skip/blob/master/LICENSE)
 
 </div>
 
 ## Quick start
+
+### Python
 
 ```bash
 pip install cloudflare-skip
@@ -40,6 +44,28 @@ print(response.status_code, response.text)
 clearance = solve("https://cl-skip.tn3w.dev")  # {"cookies": {...}, "user_agent": "..."}
 token = solve_turnstile("https://cl-skip.tn3w.dev/turnstile")  # cf-turnstile-response
 ```
+
+### Rust
+
+```bash
+cargo add cloudflare-skip
+cargo install cloudflare-skip && cloudflare-skip https://cl-skip.tn3w.dev   # CLI
+```
+
+```rust
+let session = cloudflare_skip::Session::new();
+let page = session.get("https://cl-skip.tn3w.dev").await?;
+println!("{} {}", page.status, page.body);
+
+let clearance = cloudflare_skip::solve("https://cl-skip.tn3w.dev").await?;
+let turnstile = "https://cl-skip.tn3w.dev/turnstile";
+let token = cloudflare_skip::solve_turnstile(turnstile, None).await?;
+```
+
+Async (tokio, `reqwest` with rustls), Chromium over `--remote-debugging-pipe`, Unix
+only. API details: [rust/README.md](rust/README.md).
+
+### Python API
 
 `get(url, **kwargs)` returns a `curl_cffi` response; keyword arguments (`params`,
 `headers`, `cookies`, `timeout`, ...) go to `curl_cffi`. It raises `ChallengeError` if
@@ -128,26 +154,6 @@ Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.
 - Reading the Turnstile frame's DOM on every 20ms poll starves small VMs; it is only
   read when Chrome reports a DOM change, the token and cookies are polled every 20ms.
 - The first Chrome start on a fresh machine can take 20s; later ones take about 1s.
-
-## Rust
-
-The crate [`cloudflare-skip`](https://crates.io/crates/cloudflare-skip) in `rust/` is
-the same approach for async Rust (tokio, `reqwest` with rustls), driving Chromium over
-`--remote-debugging-pipe`:
-
-```bash
-cargo add cloudflare-skip
-```
-
-```rust
-let session = cloudflare_skip::Session::new();
-let page = session.get("https://cl-skip.tn3w.dev").await?;
-let clearance = cloudflare_skip::solve("https://cl-skip.tn3w.dev").await?;
-let turnstile = "https://cl-skip.tn3w.dev/turnstile";
-let token = cloudflare_skip::solve_turnstile(turnstile, None).await?;
-```
-
-See [rust/README.md](rust/README.md) for the API.
 
 ## Development
 

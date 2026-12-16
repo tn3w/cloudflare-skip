@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cloudflare-skip"
 version = "2.2.0"
-description = "Skip Cloudflare challenges: solve once in a real browser, then reuse the clearance with fast HTTP requests."
+description = "Skip Cloudflare challenges: solve once in headless Chrome, reuse cf_clearance with curl_cffi."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -13,12 +13,16 @@ authors = [{ name = "tn3w", email = "tn3w@protonmail.com" }]
 keywords = [
     "cloudflare",
     "cloudflare-bypass",
+    "cf-clearance",
     "turnstile",
     "captcha",
-    "scraping",
-    "anti-bot",
-    "cf-clearance",
+    "headless-chrome",
     "chrome-devtools-protocol",
+    "cdp",
+    "web-scraping",
+    "scraping",
+    "crawler",
+    "anti-bot",
     "curl-cffi",
 ]
 requires-python = ">=3.10"

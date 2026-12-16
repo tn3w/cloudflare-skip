@@ -1,13 +1,19 @@
 [package]
 name = "cloudflare-skip"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
-description = "Skip Cloudflare challenges: solve once in a real browser, then reuse the clearance with fast HTTP requests."
+description = "Skip Cloudflare challenges: solve once in headless Chrome, reuse cf_clearance with reqwest."
 readme = "README.md"
 license = "Apache-2.0"
 repository = "https://github.com/tn3w/cloudflare-skip"
-keywords = ["cloudflare", "turnstile", "captcha", "scraping", "cf-clearance"]
-categories = ["web-programming::http-client"]
+keywords = ["cloudflare", "cf-clearance", "turnstile", "web-scraping", "headless-chrome"]
+categories = [
+    "web-programming::http-client",
+    "web-programming",
+    "network-programming",
+    "asynchronous",
+    "command-line-utilities",
+]
 exclude = ["tests/e2e.rs"]
 
 [dependencies]
