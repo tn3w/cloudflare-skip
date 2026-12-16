@@ -129,6 +129,26 @@ Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.
   read when Chrome reports a DOM change, the token and cookies are polled every 20ms.
 - The first Chrome start on a fresh machine can take 20s; later ones take about 1s.
 
+## Rust
+
+The crate [`cloudflare-skip`](https://crates.io/crates/cloudflare-skip) in `rust/` is
+the same approach for async Rust (tokio, `reqwest` with rustls), driving Chromium over
+`--remote-debugging-pipe`:
+
+```bash
+cargo add cloudflare-skip
+```
+
+```rust
+let session = cloudflare_skip::Session::new();
+let page = session.get("https://cl-skip.tn3w.dev").await?;
+let clearance = cloudflare_skip::solve("https://cl-skip.tn3w.dev").await?;
+let turnstile = "https://cl-skip.tn3w.dev/turnstile";
+let token = cloudflare_skip::solve_turnstile(turnstile, None).await?;
+```
+
+See [rust/README.md](rust/README.md) for the API.
+
 ## Development
 
 ```bash
@@ -148,7 +168,8 @@ cd site && TURNSTILE_SECRET=1x0000000000000000000000000000000AA cargo run --rele
 ```
 
 `e2e.yml` runs `scripts/e2e.py` on Ubuntu 22.04 and 24.04, headless and under Xvfb,
-on the runner and in Docker as root.
+on the runner and in Docker as root, and the Rust crate's ignored E2E test
+(`cd rust && cargo test -- --ignored`) on the runner.
 
 `scripts/record.py` screencasts headless Chrome solving the challenge and encodes the
 frames with `gifski` (needs `gifski`, no display).
