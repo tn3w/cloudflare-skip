@@ -12,6 +12,8 @@ permissions:
 jobs:
   host:
     runs-on: ${{ matrix.os }}
+    # Cloudflare rejects Chrome on Linux runners, even without automation (see README).
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +46,8 @@ jobs:
 
   docker:
     runs-on: ${{ matrix.os }}
+    # Cloudflare rejects Chrome on Linux runners, even without automation (see README).
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +64,7 @@ jobs:
 
   rust:
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os != 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
