@@ -1,4 +1,8 @@
 import os
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +10,47 @@ import pytest
 import cloudflare_skip
 
 CLEARANCE = {"cookies": {"cf_clearance": "token"}, "user_agent": "agent"}
+
+posix_only = pytest.mark.skipif(os.name != "posix", reason="needs POSIX")
+CHALLENGE = "<script>document.cookie = 'cf_clearance=solved'</script>"
+WIDGET = """<input name="cf-turnstile-response"><script>
+onmessage = event => document.querySelector("input").value = event.data;
+document.body.append(Object.assign(document.createElement("iframe"),
+  {src: `http://localhost:${location.port}/frame`}));
+</script>"""
+FRAME = """<body><script>
+setTimeout(() => {
+  const root = document.body.attachShadow({mode: "closed"});
+  root.innerHTML = '<input type="checkbox">';
+  root.firstChild.onchange = event =>
+    event.isTrusted && parent.postMessage("token", "*");
+}, 700);
+</script>"""
+PAGES = {"/": CHALLENGE, "/widget": WIDGET, "/frame": FRAME}
+
+
+class FakeCloudflare(BaseHTTPRequestHandler):
+    def do_GET(self):
+        passed = "cf_clearance=solved" in self.headers.get("Cookie", "")
+        body = b"passed" if passed else PAGES.get(self.path, "").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        if self.path == "/" and not passed:
+            self.send_header("cf-mitigated", "challenge")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *arguments):
+        pass
+
+
+@pytest.fixture
+def site():
+    with ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare) as server:
+        threading.Thread(target=server.serve_forever).start()
+        yield f"http://127.0.0.1:{server.server_port}"
+        server.shutdown()
 
 
 def make_response(status_code: int, mitigated: str | None = None):
@@ -57,6 +102,7 @@ def test_corrupt_cache_is_ignored(cache_file):
     assert cloudflare_skip.load_cache() == {}
 
 
+@posix_only
 def test_cache_is_readable_by_the_owner_only(cache_file):
     cloudflare_skip.save_clearance("a.example", CLEARANCE)
 
@@ -72,14 +118,67 @@ def test_fetch_forces_the_clearance_user_agent_and_keeps_other_options(monkeypat
     cloudflare_skip.fetch(
         "https://a.example/",
         CLEARANCE,
-        headers={"User-Agent": "mine", "Accept": "text/html"},
+        headers={"user-agent": "mine", "Accept": "text/html"},
         cookies={"session": "1"},
         params={"q": "x"},
     )
 
-    assert sent["headers"] == {"User-Agent": "agent", "Accept": "text/html"}
+    assert dict(sent["headers"]) == {"user-agent": "agent", "accept": "text/html"}
     assert sent["cookies"] == {"session": "1", "cf_clearance": "token"}
     assert sent["params"] == {"q": "x"}
+
+
+def test_fetch_accepts_missing_and_listed_headers(site):
+    for headers in (None, [("Accept", "text/html")]):
+        response = cloudflare_skip.fetch(site, CLEARANCE, headers=headers, cookies=None)
+        assert response.status_code == 200
+
+
+def test_clearances_can_be_saved_concurrently(cache_file):
+    with ThreadPoolExecutor(8) as pool:
+        hosts = [f"{number}.example" for number in range(200)]
+        list(pool.map(cloudflare_skip.save_clearance, hosts, [CLEARANCE] * 200))
+
+    assert set(cloudflare_skip.load_cache()) == set(hosts)
+    assert list(cache_file.parent.iterdir()) == [cache_file]
+
+
+def test_concurrent_gets_share_one_browser_solve(site):
+    solves = []
+    real_solve = cloudflare_skip.solve
+
+    def solve(url):
+        solves.append(url)
+        return real_solve(url)
+
+    with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(5) as pool:
+        patch.setattr(cloudflare_skip, "solve", solve)
+        responses = list(pool.map(cloudflare_skip.get, [f"{site}/"] * 5))
+
+    assert [response.text for response in responses] == ["passed"] * 5
+    assert len(solves) == 1
+
+
+def test_late_checkbox_in_a_closed_shadow_root_is_ticked(site, monkeypatch):
+    monkeypatch.setattr(cloudflare_skip, "TURNSTILE_HOST", "localhost")
+
+    assert cloudflare_skip.solve_turnstile(f"{site}/widget") == "token"
+
+
+def test_solve_ignores_proxies_for_devtools_and_deletes_the_profile(
+    site, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+
+    assert cloudflare_skip.solve(site)["cookies"] == {"cf_clearance": "solved"}
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unreachable_url_fails_at_once():
+    with pytest.raises(ConnectionError, match="ERR_"):
+        cloudflare_skip.solve("http://127.0.0.1:1/")
 
 
 def test_get_raises_when_the_challenge_survives_the_solve(monkeypatch):
@@ -128,6 +227,7 @@ def test_turnstile_token_passes_server_side_verification(sitekey):
     assert "✅ You passed the challenge." in response.text
 
 
+@posix_only
 def test_start_browser_retries_without_sandbox_when_it_is_blocked(tmp_path, monkeypatch):
     browser = tmp_path / "chrome"
     browser.write_text(
@@ -140,7 +240,7 @@ def test_start_browser_retries_without_sandbox_when_it_is_blocked(tmp_path, monk
     monkeypatch.setattr(cloudflare_skip, "sandbox_blocked", False)
 
     process, endpoint = cloudflare_skip.start_browser([str(browser)], tmp_path / "log")
-    process.kill()
+    cloudflare_skip.stop_browser(process)
 
     assert endpoint == "ws://127.0.0.1:1/devtools"
     assert cloudflare_skip.sandbox_blocked

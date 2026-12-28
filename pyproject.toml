@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cloudflare-skip"
-version = "2.2.0"
+version = "2.3.0"
 description = "Skip Cloudflare challenges: solve once in headless Chrome, reuse cf_clearance with curl_cffi."
 readme = "README.md"
 license = "Apache-2.0"
@@ -39,7 +39,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP",
     "Typing :: Typed",
 ]
-dependencies = ["curl-cffi>=0.16.3", "websockets>=14"]
+dependencies = ["curl-cffi>=0.16.3", "websockets>=15"]
 
 [project.scripts]
 cloudflare-skip = "cloudflare_skip.__main__:main"

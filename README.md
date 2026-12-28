@@ -69,8 +69,9 @@ only. API details: [rust/README.md](rust/README.md).
 
 `get(url, **kwargs)` returns a `curl_cffi` response; keyword arguments (`params`,
 `headers`, `cookies`, `timeout`, ...) go to `curl_cffi`. It raises `ChallengeError` if
-Cloudflare still challenges after a solve and `TimeoutError` if the browser cannot solve
-within 30s. The CLI prints the body, writes the status to stderr and exits 1 on 4xx/5xx.
+Cloudflare still challenges after a solve, `ConnectionError` if the browser cannot load
+the page and `TimeoutError` if it cannot solve within 30s. Threads getting the same host
+share one solve. The CLI prints the body, writes the status to stderr and exits 1 on 4xx/5xx.
 
 ### Turnstile widgets in your own flows
 
@@ -111,9 +112,9 @@ As root (e.g. in Docker) the sandbox is disabled automatically.
 1. Request with `curl_cffi` (Chrome TLS fingerprint) and the cached clearance.
 2. `cf-mitigated: challenge` → headless Chrome opens the page, driven over the DevTools
    protocol directly (no automation framework).
-3. Interactive Turnstile: Chrome reports the Turnstile frame and its DOM changes as
-   events; once the checkbox is inserted (closed shadow roots included), it is focused
-   and ticked with `Space`. No DOM polling.
+3. Interactive Turnstile: the Turnstile frame's DOM is read every 0.2s; once the
+   checkbox is there (closed shadow roots included), it is focused and ticked with
+   `Space`.
 4. As soon as `cf_clearance` is set, cookies + user agent are cached per host in
    `~/.cache/cloudflare_skip.json` and replayed over HTTP.
 5. Turnstile widgets on normal pages: `solve_turnstile` ticks the same way and returns
@@ -151,8 +152,9 @@ Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.
 
 - Ubuntu 23.10+ and many containers block the user namespaces Chrome's sandbox needs,
   so Chrome aborts with "No usable sandbox!". It is then restarted with `--no-sandbox`.
-- Reading the Turnstile frame's DOM on every 20ms poll starves small VMs; it is only
-  read when Chrome reports a DOM change, the token and cookies are polled every 20ms.
+- Reading the Turnstile frame's DOM on every 20ms poll starves small VMs, and Chrome's
+  DOM events sometimes miss the checkbox. So the DOM is read every 0.2s, the token and
+  cookies every 20ms.
 - The first Chrome start on a fresh machine can take 20s; later ones take about 1s.
 
 ## Development
@@ -174,7 +176,7 @@ cd site && TURNSTILE_SECRET=1x0000000000000000000000000000000AA cargo run --rele
 ```
 
 `e2e.yml` runs `scripts/e2e.py` on Ubuntu 22.04 and 24.04, headless and under Xvfb,
-on the runner and in Docker as root, and the Rust crate's ignored E2E test
+on the runner and in Docker as root, on Windows, and the Rust crate's ignored E2E test
 (`cd rust && cargo test -- --ignored`) on the runner.
 
 `scripts/record.py` screencasts headless Chrome solving the challenge and encodes the
