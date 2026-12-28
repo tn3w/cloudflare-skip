@@ -145,8 +145,9 @@ Things Cloudflare detects, found the hard way:
   of headful Chrome, major version from `chrome --version`); a CDP user agent override
   breaks client hints and gets flagged too.
 - CDP mouse clicks on Turnstile are always rejected; keyboard input passes.
-- Chrome on Linux, since December 2026: standalone widgets (`/turnstile`) answer the tick
-  with "Verification failed", on Windows they pass. The challenge pages pass on both.
+- Chrome on Linux, since December 2026: clearances are issued but answered with 403 on
+  the next request, and Turnstile widgets answer the tick with "Verification failed". The
+  same code passes on Windows.
 
 Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.04 and
 24.04, headless and Xvfb, Docker as root). What broke there was the environment:
