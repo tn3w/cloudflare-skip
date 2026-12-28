@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   test:
+    # The branch rules require the Linux jobs by the name "test (<version>)".
+    name: test (${{ matrix.python-version }}${{ matrix.os != 'ubuntu-latest' && ', windows' || '' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
