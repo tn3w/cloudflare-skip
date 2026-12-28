@@ -59,7 +59,11 @@ jobs:
         timeout-minutes: 10
 
   rust:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
     defaults:
       run:
         working-directory: rust

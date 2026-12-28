@@ -6,13 +6,14 @@ use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SOLVE_TIMEOUT: Duration = Duration::from_secs(30);
-const POLL: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_millis(20);
+const LOOK: Duration = Duration::from_millis(200);
 const RETICK: Duration = Duration::from_secs(2);
 const SESSION_LIFETIME: i64 = 1800;
 const TURNSTILE_HOST: &str = "challenges.cloudflare.com";
@@ -33,16 +34,20 @@ const RENDER_SCRIPT: &str = r#"(() => {
   script.onload = render;
   document.head.append(script);
 })()"#;
-const BROWSERS: [&str; 6] = [
+const BROWSERS: [&str; 8] = [
     "chromium",
     "chromium-browser",
     "google-chrome",
     "google-chrome-stable",
     "chrome",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ];
 const PLATFORM: &str = if cfg!(target_os = "macos") {
     "Macintosh; Intel Mac OS X 10_15_7"
+} else if cfg!(windows) {
+    "Windows NT 10.0; Win64; x64"
 } else {
     "X11; Linux x86_64"
 };
@@ -95,6 +100,7 @@ pub struct Session {
     client: Client,
     clearances: Mutex<HashMap<String, Clearance>>,
     tab: tokio::sync::Mutex<Option<Tab>>,
+    solving: tokio::sync::Mutex<()>,
 }
 
 pub async fn solve(url: &str) -> Result<Clearance> {
@@ -162,8 +168,17 @@ impl Session {
     }
 
     pub async fn get(&self, url: &str) -> Result<Page> {
-        let known = self.clearance(&host(url)?);
+        let host = host(url)?;
+        let known = self.clearance(&host);
         if let Some(page) = self.fetch(url, known.as_ref()).await? {
+            return Ok(page);
+        }
+        let _solving = self.solving.lock().await;
+        let fresh = self.clearance(&host);
+        if fresh.is_some()
+            && fresh != known
+            && let Some(page) = self.fetch(url, fresh.as_ref()).await?
+        {
             return Ok(page);
         }
         let (clearance, html) = self.solve_page(url).await?;
@@ -231,12 +246,11 @@ impl Session {
 impl Tab {
     async fn open() -> Result<Tab> {
         let program = find_browser()?;
-        let version = Command::new(&program).arg("--version").output();
-        let version = version.map_err(|error| Error::Browser(error.to_string()))?;
-        let version = String::from_utf8_lossy(&version.stdout);
+        let version = browser_version(&program)
+            .map_err(|error| Error::Browser(error.to_string()))?;
         let user_agent = browser_agent(&version)
             .ok_or_else(|| Error::Browser(format!("without version: {version}")))?;
-        let browser = Browser::launch(&program.to_string_lossy(), &user_agent).await?;
+        let browser = Browser::launch(&program, &user_agent).await?;
         let session = async {
             let created = json!({"url": "about:blank"});
             let created = browser.call(None, "Target.createTarget", created).await?;
@@ -269,16 +283,21 @@ impl Tab {
             .page("Page.navigate", json!({"url": "about:blank"}))
             .await;
         navigated.ok_or(Error::Browser("did not navigate".into()))?;
-        self.page("Page.navigate", json!({"url": url})).await;
+        let loaded = self.page("Page.navigate", json!({"url": url})).await;
+        let loaded = loaded.unwrap_or_default();
+        if let Some(error) = loaded["errorText"].as_str() {
+            return Err(Error::Browser(format!("did not load {url}: {error}")));
+        }
         let started = Instant::now();
-        let mut ticked = started.checked_sub(RETICK).unwrap_or(started);
+        let mut next_look = started;
         while started.elapsed() < SOLVE_TIMEOUT {
             tokio::time::sleep(POLL).await;
             if let Some(found) = self.read(url, wanted).await {
                 return Ok(found);
             }
-            if ticked.elapsed() >= RETICK && self.tick().await.is_some() {
-                ticked = Instant::now();
+            if Instant::now() >= next_look {
+                let ticked = self.tick().await.is_some();
+                next_look = Instant::now() + if ticked { RETICK } else { LOOK };
             }
         }
         Err(Error::Timeout)
@@ -394,6 +413,18 @@ fn find_browser() -> Result<PathBuf> {
         .ok_or_else(|| {
             Error::Browser("Chrome or Chromium not found, set CHROME_PATH".into())
         })
+}
+
+fn browser_version(program: &Path) -> std::io::Result<String> {
+    if !cfg!(windows) {
+        let output = Command::new(program).arg("--version").output()?;
+        return Ok(String::from_utf8_lossy(&output.stdout).into());
+    }
+    // chrome.exe --version opens a window, but its files are in a folder named after it.
+    let folder = std::fs::read_dir(program.parent().unwrap_or(program))?;
+    let names = folder.flatten().map(|entry| entry.file_name());
+    let names = names.map(|name| name.to_string_lossy().into_owned());
+    Ok(names.collect::<Vec<_>>().join(" "))
 }
 
 fn browser_agent(version: &str) -> Option<String> {

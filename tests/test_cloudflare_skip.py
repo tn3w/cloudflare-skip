@@ -165,15 +165,16 @@ def test_late_checkbox_in_a_closed_shadow_root_is_ticked(site, monkeypatch):
     assert cloudflare_skip.solve_turnstile(f"{site}/widget") == "token"
 
 
-def test_solve_ignores_proxies_for_devtools_and_deletes_the_profile(
-    site, tmp_path, monkeypatch
-):
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+def test_solve_ignores_proxies_for_devtools_and_leaves_no_files(site, monkeypatch):
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://127.0.0.1:9")
 
-    assert cloudflare_skip.solve(site)["cookies"] == {"cf_clearance": "solved"}
-    assert list(tmp_path.iterdir()) == []
+    # Not tmp_path, it is too long for the socket Chrome creates in there.
+    with tempfile.TemporaryDirectory() as folder:
+        monkeypatch.setattr(tempfile, "tempdir", folder)
+        monkeypatch.setenv("TMPDIR", folder)
+        assert cloudflare_skip.solve(site)["cookies"] == {"cf_clearance": "solved"}
+        assert os.listdir(folder) == []
 
 
 def test_unreachable_url_fails_at_once():

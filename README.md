@@ -62,8 +62,7 @@ let turnstile = "https://cl-skip.tn3w.dev/turnstile";
 let token = cloudflare_skip::solve_turnstile(turnstile, None).await?;
 ```
 
-Async (tokio, `reqwest` with rustls), Chromium over `--remote-debugging-pipe`, Unix
-only. API details: [rust/README.md](rust/README.md).
+Async (tokio, `reqwest` with rustls), on Linux, macOS and Windows. API details: [rust/README.md](rust/README.md).
 
 ### Python API
 
@@ -146,6 +145,8 @@ Things Cloudflare detects, found the hard way:
   of headful Chrome, major version from `chrome --version`); a CDP user agent override
   breaks client hints and gets flagged too.
 - CDP mouse clicks on Turnstile are always rejected; keyboard input passes.
+- Chrome on Linux, since December 2026: standalone widgets (`/turnstile`) answer the tick
+  with "Verification failed", on Windows they pass. The challenge pages pass on both.
 
 Datacenter IPs and containers pass (tested on GitHub's Azure runners: Ubuntu 22.04 and
 24.04, headless and Xvfb, Docker as root). What broke there was the environment:

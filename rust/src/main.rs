@@ -17,6 +17,10 @@ async fn main() -> ExitCode {
                 let value = arguments.next().unwrap_or_default();
                 render.insert(argument[2..].into(), Value::String(value));
             }
+            _ if argument.starts_with('-') => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
             _ => url = Some(argument),
         }
     }

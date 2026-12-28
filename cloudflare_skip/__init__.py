@@ -181,6 +181,8 @@ def start_browser(arguments: list[str], log: Path) -> tuple[subprocess.Popen, st
             stdout=output,
             stderr=output,
             start_new_session=True,
+            # Chrome leaves its singleton folder behind when it is killed.
+            env={**os.environ, "TMPDIR": str(log.parent)},
         )
     try:
         return process, wait_for_endpoint(process, log)
