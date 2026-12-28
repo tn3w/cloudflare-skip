@@ -46,7 +46,7 @@ def next_frame(connection, page: str) -> bytes | None:
 
 def capture(endpoint: str, target: dict, folder: str, stop: threading.Event) -> None:
     """Screencast the page at a steady frame rate, restarting it after navigations."""
-    with connect(endpoint, max_size=None) as connection:
+    with connect(endpoint, max_size=None, proxy=None) as connection:
         page = skip.DevTools(connection).attach(target)
         start = time.monotonic()
         last_frame = start - RESTART_SECONDS

@@ -19,6 +19,8 @@ def main() -> None:
         return
 
     response = get(arguments.url)
+    # Windows consoles default to a legacy encoding that most pages do not fit in.
+    sys.stdout.reconfigure(encoding="utf-8")
     print(response.text)
     print(response.status_code, file=sys.stderr)
     raise SystemExit(response.status_code >= 400)

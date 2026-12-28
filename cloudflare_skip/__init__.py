@@ -4,12 +4,15 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from contextlib import contextmanager
+from collections import defaultdict
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -19,13 +22,8 @@ from websockets.sync.client import connect
 CACHE_FILE = Path.home() / ".cache" / "cloudflare_skip.json"
 TIMEOUT_SECONDS = 30
 POLL_SECONDS = 0.02
+LOOK_SECONDS = 0.2
 RETICK_SECONDS = 2
-DOM_CHANGES = {
-    "DOM.documentUpdated",
-    "DOM.childNodeInserted",
-    "DOM.shadowRootPushed",
-    "DOM.setChildNodes",
-}
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TOKEN_SCRIPT = "document.querySelector('[name=cf-turnstile-response]')?.value"
 RENDER_SCRIPT = """(() => {
@@ -48,6 +46,8 @@ BROWSERS = (
     "chrome",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
 )
 PLATFORMS = {
     "win32": "Windows NT 10.0; Win64; x64",
@@ -55,6 +55,8 @@ PLATFORMS = {
 }
 
 sandbox_blocked = False
+solving = defaultdict(threading.Lock)
+cache_lock = threading.RLock()
 
 __all__ = ["ChallengeError", "get", "solve", "solve_turnstile"]
 
@@ -67,7 +69,7 @@ class DevTools:
     def __init__(self, connection):
         self.connection = connection
         self.counter = 0
-        self.events = []
+        self.sessions = {}
 
     def send(self, method: str, session: str | None = None, **params) -> dict:
         self.counter += 1
@@ -79,11 +81,15 @@ class DevTools:
             reply = json.loads(self.connection.recv(timeout=TIMEOUT_SECONDS))
             if reply.get("id") == self.counter:
                 return reply.get("result", {})
-            self.events.append(reply)
 
-    def attach(self, target: dict) -> str:
-        options = {"targetId": target["targetId"], "flatten": True}
-        return self.send("Target.attachToTarget", **options)["sessionId"]
+    def attach(self, target: dict) -> str | None:
+        target_id = target["targetId"]
+        if target_id not in self.sessions:
+            options = {"targetId": target_id, "flatten": True}
+            # A frame can be gone by now, then there is no session.
+            reply = self.send("Target.attachToTarget", **options)
+            self.sessions[target_id] = reply.get("sessionId")
+        return self.sessions[target_id]
 
     def targets(self, kind: str) -> list[dict]:
         targets = self.send("Target.getTargets")["targetInfos"]
@@ -104,9 +110,19 @@ def find_browser() -> str:
     raise FileNotFoundError("Chrome or Chromium not found, set CHROME_PATH")
 
 
+def browser_version(executable: str) -> str:
+    if sys.platform != "win32":
+        command = [executable, "--version"]
+        return subprocess.run(command, capture_output=True, text=True).stdout
+    # chrome.exe --version opens a window, but its files are in a folder named after it.
+    return " ".join(path.name for path in Path(executable).parent.glob("*.*.*.*"))
+
+
 def headful_user_agent(executable: str) -> str:
-    output = subprocess.run([executable, "--version"], capture_output=True, text=True)
-    major = re.search(r"(\d+)\.\d+\.\d+", output.stdout)[1]
+    version = re.search(r"(\d+)\.\d+\.\d+", browser_version(executable))
+    if not version:
+        raise RuntimeError(f"{executable} does not tell its version")
+    major = version[1]
     platform = PLATFORMS.get(sys.platform, "X11; Linux x86_64")
     return (
         f"Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -139,24 +155,39 @@ def browser_arguments(executable: str, profile: str, user_agent: str, headless: 
 def wait_for_endpoint(process: subprocess.Popen, log: Path) -> str:
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while process.poll() is None and time.monotonic() < deadline:
-        if endpoint := re.search(r"ws://\S+", log.read_text()):
-            return endpoint[0]
+        if endpoint := re.search(r"(ws://\S+)\s", log.read_text(errors="replace")):
+            return endpoint[1]
         time.sleep(0.01)
-    fatal = [line for line in log.read_text().splitlines() if "FATAL" in line]
+    fatal = re.search(".*FATAL.*", log.read_text(errors="replace"))
     reason = fatal[0] if fatal else f"exit code {process.returncode}"
     raise RuntimeError(f"browser did not start: {reason}")
+
+
+def stop_browser(process: subprocess.Popen) -> None:
+    # Chrome's surviving child processes would write into the profile being deleted.
+    if os.name == "posix":
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    else:
+        command = ["taskkill", "/F", "/T", "/PID", str(process.pid)]
+        subprocess.run(command, capture_output=True)
+    process.wait()
 
 
 def start_browser(arguments: list[str], log: Path) -> tuple[subprocess.Popen, str]:
     with log.open("w") as output:
         process = subprocess.Popen(
-            [*arguments, "about:blank"], stdout=output, stderr=output
+            [*arguments, "about:blank"],
+            stdout=output,
+            stderr=output,
+            start_new_session=True,
+            # Chrome leaves its singleton folder behind when it is killed.
+            env={**os.environ, "TMPDIR": str(log.parent)},
         )
     try:
         return process, wait_for_endpoint(process, log)
-    except RuntimeError as error:
-        process.kill()
-        process.wait()
+    except BaseException as error:
+        stop_browser(process)
         if "No usable sandbox" not in str(error) or "--no-sandbox" in arguments:
             raise
         global sandbox_blocked
@@ -173,11 +204,10 @@ def open_browser(
         log = Path(profile, "chrome.log")
         process, endpoint = start_browser([*arguments, *flags], log)
         try:
-            with connect(endpoint, max_size=None) as connection:
+            with connect(endpoint, max_size=None, proxy=None) as connection:
                 yield DevTools(connection)
         finally:
-            process.kill()
-            process.wait()
+            stop_browser(process)
 
 
 def find_checkbox(node: dict) -> int | None:
@@ -187,29 +217,17 @@ def find_checkbox(node: dict) -> int | None:
     return next(filter(None, map(find_checkbox, children)), None)
 
 
-def turnstile_changed(event: dict, sessions: dict, turnstiles: set) -> str | None:
-    method, params = event.get("method"), event.get("params", {})
-    target = params.get("targetInfo", {})
-    if method == "Target.attachedToTarget":
-        sessions[target["targetId"]] = params["sessionId"]
-    if method == "Target.detachedFromTarget":
-        turnstiles.discard(params["sessionId"])
-    if TURNSTILE_HOST in target.get("url", "") and target["targetId"] in sessions:
-        turnstiles.add(sessions[target["targetId"]])
-        return sessions[target["targetId"]]
-    if method in DOM_CHANGES and event.get("sessionId") in turnstiles:
-        return event["sessionId"]
-    return None
-
-
-def tick_checkbox(browser: DevTools, page: str, turnstile: str) -> bool:
-    document = browser.send("DOM.getDocument", turnstile, depth=-1, pierce=True)
-    checkbox = find_checkbox(document.get("root", {}))
-    if not checkbox:
-        return False
-    browser.send("DOM.focus", turnstile, nodeId=checkbox)
-    browser.press_space(page)
-    return True
+def tick_checkbox(browser: DevTools, page: str) -> bool:
+    for target in browser.targets("iframe"):
+        if TURNSTILE_HOST not in target["url"]:
+            continue
+        frame = browser.attach(target)
+        document = browser.send("DOM.getDocument", frame, depth=-1, pierce=True)
+        if checkbox := find_checkbox(document.get("root", {})):
+            browser.send("DOM.focus", frame, nodeId=checkbox)
+            browser.press_space(page)
+            return True
+    return False
 
 
 def read_cookies(browser: DevTools, page: str, url: str) -> dict | None:
@@ -229,19 +247,14 @@ def token_reader(options: dict):
 
 
 def wait_for(browser: DevTools, page: str, url: str, read):
-    options = {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}
-    browser.send("Target.setAutoAttach", page, **options)
-    sessions, turnstiles = {}, set()
-    next_tick = 0
+    next_look = 0
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if value := read(browser, page, url):
             return value
-        events, browser.events = browser.events, []
-        changed = {turnstile_changed(event, sessions, turnstiles) for event in events}
-        for turnstile in changed & turnstiles:
-            if time.monotonic() > next_tick and tick_checkbox(browser, page, turnstile):
-                next_tick = time.monotonic() + RETICK_SECONDS
+        if time.monotonic() > next_look:
+            pause = RETICK_SECONDS if tick_checkbox(browser, page) else LOOK_SECONDS
+            next_look = time.monotonic() + pause
         time.sleep(POLL_SECONDS)
     raise TimeoutError(f"challenge not solved in {TIMEOUT_SECONDS}s")
 
@@ -251,7 +264,8 @@ def browse(url: str, headless: bool, read) -> tuple:
     user_agent = headful_user_agent(executable)
     with open_browser(user_agent, executable, headless) as browser:
         page = browser.attach(browser.targets("page")[0])
-        browser.send("Page.navigate", page, url=url)
+        if error := browser.send("Page.navigate", page, url=url).get("errorText"):
+            raise ConnectionError(f"{url} did not load: {error}")
         return wait_for(browser, page, url, read), user_agent
 
 
@@ -267,6 +281,7 @@ def solve(url: str, headless: bool = True) -> dict:
         Replay both together, the clearance is bound to that user agent.
 
     Raises:
+        ConnectionError: The browser could not load url.
         TimeoutError: The challenge was not solved within 30s.
     """
     cookies, user_agent = browse(url, headless, read_cookies)
@@ -289,6 +304,7 @@ def solve_turnstile(
         The cf-turnstile-response token: single-use and valid for 300s.
 
     Raises:
+        ConnectionError: The browser could not load url.
         TimeoutError: No token within 30s.
     """
     render_options = {"sitekey": sitekey, **options} if sitekey else {}
@@ -300,18 +316,19 @@ def is_challenge(response) -> bool:
 
 
 def load_cache() -> dict:
-    try:
+    with cache_lock, suppress(FileNotFoundError, ValueError):
         return json.loads(CACHE_FILE.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    return {}
 
 
 def save_clearance(host: str, clearance: dict) -> None:
     CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = CACHE_FILE.with_suffix(".tmp")
-    temporary.write_text(json.dumps({**load_cache(), host: clearance}))
-    temporary.chmod(0o600)
-    temporary.replace(CACHE_FILE)
+    # mkstemp gives every writer its own file, readable by the owner only.
+    descriptor, temporary = tempfile.mkstemp(dir=CACHE_FILE.parent)
+    with cache_lock:
+        with open(descriptor, "w") as output:
+            json.dump({**load_cache(), host: clearance}, output)
+        os.replace(temporary, CACHE_FILE)
 
 
 session = requests.Session(impersonate="chrome")
@@ -319,8 +336,9 @@ session = requests.Session(impersonate="chrome")
 
 def fetch(url: str, clearance: dict | None = None, **kwargs) -> requests.Response:
     if clearance:
-        headers = {**kwargs.get("headers", {}), "User-Agent": clearance["user_agent"]}
-        cookies = {**kwargs.get("cookies", {}), **clearance["cookies"]}
+        headers = requests.Headers(kwargs.get("headers"))
+        headers["User-Agent"] = clearance["user_agent"]
+        cookies = {**dict(kwargs.get("cookies") or {}), **clearance["cookies"]}
         kwargs = {**kwargs, "headers": headers, "cookies": cookies}
     return session.get(url, **kwargs)
 
@@ -340,15 +358,20 @@ def get(url: str, **kwargs) -> requests.Response:
 
     Raises:
         ChallengeError: Cloudflare still challenges after a solved clearance.
+        ConnectionError: The browser could not load url.
         TimeoutError: The browser did not solve the challenge within 30s.
     """
     host = urlparse(url).netloc
-    response = fetch(url, load_cache().get(host), **kwargs)
+    known = load_cache().get(host)
+    response = fetch(url, known, **kwargs)
     if not is_challenge(response):
         return response
 
-    clearance = solve(url)
-    save_clearance(host, clearance)
+    with solving[host]:
+        clearance = load_cache().get(host)
+        if clearance == known:
+            clearance = solve(url)
+            save_clearance(host, clearance)
     response = fetch(url, clearance, **kwargs)
     if is_challenge(response):
         raise ChallengeError(f"{host} still challenges after a solved clearance")

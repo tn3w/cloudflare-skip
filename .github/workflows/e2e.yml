@@ -12,6 +12,8 @@ permissions:
 jobs:
   host:
     runs-on: ${{ matrix.os }}
+    # Cloudflare rejects Chrome on Linux runners, even without automation (see README).
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +30,24 @@ jobs:
           uv run --frozen scripts/e2e.py ${{ matrix.mode }}
         timeout-minutes: 5
 
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [headless, headful]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv run --frozen scripts/e2e.py ${{ matrix.mode }}
+        timeout-minutes: 5
+
   docker:
     runs-on: ${{ matrix.os }}
+    # Cloudflare rejects Chrome on Linux runners, even without automation (see README).
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +63,12 @@ jobs:
         timeout-minutes: 10
 
   rust:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
     defaults:
       run:
         working-directory: rust

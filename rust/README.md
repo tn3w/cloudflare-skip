@@ -3,7 +3,7 @@
 Skip Cloudflare challenges: solve once in headless Chrome, then reuse the clearance with
 fast `reqwest` requests. Rust port of the
 [Python package](https://github.com/tn3w/cloudflare-skip). Needs Chrome or Chromium
-(on `PATH`, or set `CHROME_PATH`) and a Unix system.
+(on `PATH`, or set `CHROME_PATH`). Runs on Linux, macOS and Windows.
 
 ```bash
 cargo add cloudflare-skip
@@ -39,9 +39,8 @@ What kept the first Rust versions from solving challenges that the Python librar
 - **Extra Chromium flags.** `--headless` (old mode), `--no-zygote`, `--in-process-gpu`,
   `--disable-gpu` and turning images off made Cloudflare refuse the browser. Launch with
   only the flags in `browser.rs`.
-- **`navigator.webdriver`.** Over `--remote-debugging-pipe` it is `true`; Cloudflare then
-  hands out a `cf_clearance` that no HTTP client can use.
-  `--disable-blink-features=AutomationControlled` fixes it.
+- **`--remote-debugging-pipe`.** Cloudflare hands out a `cf_clearance` that no HTTP client
+  can use, or none at all. A fixed free `--remote-debugging-port` works.
 - **Scripts during the challenge.** Running JavaScript in the page while the challenge
   is up keeps it from solving: watch the targets and cookies, read the page afterwards.
 - **Late cookie.** `cf_clearance` can arrive about a second after the page looks solved.
