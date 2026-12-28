@@ -82,10 +82,13 @@ impl Browser {
 
 impl Process {
     fn spawn(program: &Path, agent: &str, no_sandbox: bool) -> Result<Process> {
-        let mut builder = tempfile::Builder::new();
+        let profile = TempDir::new().map_err(launch_error)?;
         #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-        let profile = builder.tempdir().map_err(launch_error)?;
+        std::fs::set_permissions(
+            profile.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .map_err(launch_error)?;
         let log =
             File::create(profile.path().join("chrome.log")).map_err(launch_error)?;
         let free = TcpListener::bind("127.0.0.1:0").and_then(|probe| probe.local_addr());
